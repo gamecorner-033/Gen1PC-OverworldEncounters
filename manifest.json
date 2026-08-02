@@ -1,11 +1,11 @@
 {
-  "id": "overworld_encounters",
-  "name": "Overworld Wild Encounters Mod",
+  "id": "overworld_encounters_native_tables",
+  "name": "Overworld Encounters - Native Tables Fork",
   "version": "0.0.1",
   "entry": "main.lua",
-  "author": "Gamecorner33 (with AI Assistant Antigravity)",
-  "description": "Replaces hidden random encounters with real-time roaming overworld Pokémon sprites across Kanto. Integrated with 3D Voxel mode, follower mods, time-of-day species rotation, and Gen 2 extensibility.",
-  "category": "GRAPHICS",
+  "author": "Gamecorner33; Native Tables Fork by Wowabox",
+  "description": "A fork of Overworld Wild Encounters that replaces hidden random encounters with visible roaming Pokémon while sourcing species, levels, and encounter weights from the active Gen 1 Recomp encounter tables. Supports vanilla data, encounter mods, and randomizers.",
+  "category": "GAMEPLAY",
   "permissions": [
     "engine_internals"
   ],
