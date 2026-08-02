@@ -5,7 +5,7 @@ Database.EXCLUDED_LEGENDARIES = {
   ARTICUNO = true,
   ZAPDOS = true,
   MOLTRES = true,
-  MEWTWO = true,
+  MEWTWO = false,
   MEW = true,
 }
 
