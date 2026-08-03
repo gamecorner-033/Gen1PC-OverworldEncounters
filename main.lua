@@ -1,21 +1,100 @@
-return function(mod)
-  print("[OverworldEncounters] Initializing Overworld Wild Encounters Mod (Voxel 3D Compatible)...")
+-- Overworld Encounters – Merged version
+-- Combines working 0.0.2 (custom DB) with native-table fallback and robust error handling from 0.0.3.
+-- Spawns visible wild Pokémon on maps, using game.encounters when available, otherwise falls back to the mod's species_database.
 
+return function(mod)
+  print("[OverworldEncounters] Initializing merged version...")
+
+  -- Core dependencies
   local Game = require("src.core.Game")
-  local PaletteFX = require("src.render.PaletteFX")
-  local SpriteRenderer = require("src.render.SpriteRenderer")
-  local Assets = require("src.render.Assets")
   local BattleState = require("src.battle.BattleState")
-  local OverworldState = require("src.world.OverworldController")
+  local OverworldController = require("src.world.OverworldController")
   local PikachuFollower = require("src.world.PikachuFollower")
   local NPC = require("src.world.NPC")
   local Collision = require("src.world.Collision")
+  local Assets = require("src.render.Assets") -- used for sprite registration
 
-  -- Load modular species database
+  -- Custom species database (maps, pools, target counts, exclusions)
   local Database = require(mod.path:gsub("[/\\]", ".") .. ".spawns.species_database")
 
-  -- Pre-register all 151 Gen 1 wild Pokemon sprites at boot initialization
-  local allGen1Species = {
+  ---------------------------------------------------------------------------
+  -- Native encounter table support (from game.data.encounters)
+  ---------------------------------------------------------------------------
+
+  -- Generation I weighted grass encounter slots (same as vanilla)
+  local ENCOUNTER_WEIGHTS = { 20, 20, 15, 10, 10, 10, 5, 5, 4, 1 }
+
+  -- Select one species and level from the active encounter table.
+  -- Returns nil if no native data is available for the map.
+  local function getNativeEncounter(game, mapId)
+    local encounters = game and game.data and game.data.encounters
+    local mapEncounter = encounters and encounters[mapId]
+    local grass = mapEncounter and mapEncounter.grass
+    local slots = grass and grass.slots
+
+    if not slots or #slots == 0 then
+      return nil
+    end
+
+    local candidates = {}
+    local totalWeight = 0
+
+    for index, slot in ipairs(slots) do
+      local weight = ENCOUNTER_WEIGHTS[index]
+      if weight and slot.species and slot.level then
+        totalWeight = totalWeight + weight
+        candidates[#candidates + 1] = {
+          species = slot.species,
+          level = slot.level,
+          cumulativeWeight = totalWeight,
+        }
+      end
+    end
+
+    if totalWeight == 0 then
+      return nil
+    end
+
+    local roll = math.random(1, totalWeight)
+    for _, candidate in ipairs(candidates) do
+      if roll <= candidate.cumulativeWeight then
+        return { species = candidate.species, level = candidate.level, source = "native" }
+      end
+    end
+
+    return nil
+  end
+
+  ---------------------------------------------------------------------------
+  -- Fallback: custom species_database (period‑based pools)
+  ---------------------------------------------------------------------------
+
+  local function getFallbackEncounter(mapId, period)
+    local pool = Database.getPoolForMap(mapId, period)
+    if not pool or #pool == 0 then
+      return nil
+    end
+    local species = pool[math.random(1, #pool)]
+    if not species or Database.EXCLUDED_LEGENDARIES[species] then
+      return nil
+    end
+    return {
+      species = species,
+      level = math.random(3, 15),
+      source = "fallback",
+    }
+  end
+
+  -- Prioritise native tables, fallback to DB
+  local function chooseEncounter(game, mapId, period)
+    return getNativeEncounter(game, mapId) or getFallbackEncounter(mapId, period)
+  end
+
+  ---------------------------------------------------------------------------
+  -- Sprite registration (all 151 Gen 1 species)
+  ---------------------------------------------------------------------------
+
+  local ALL_GEN1_SPECIES = {
     "BULBASAUR", "IVYSAUR", "VENUSAUR", "CHARMANDER", "CHARMELEON", "CHARIZARD",
     "SQUIRTLE", "WARTORTLE", "BLASTOISE", "CATERPIE", "METAPOD", "BUTTERFREE",
     "WEEDLE", "KAKUNA", "BEEDRILL", "PIDGEY", "PIDGEOTTO", "PIDGEOT",
@@ -30,7 +109,7 @@ return function(mod)
     "MACHOKE", "MACHAMP", "BELLSPROUT", "WEEPINBELL", "VICTREEBEL", "TENTACOOL",
     "TENTACRUEL", "GEODUDE", "GRAVELER", "GOLEM", "PONYTA", "RAPIDASH",
     "SLOWPOKE", "SLOWBRO", "MAGNEMITE", "MAGNETON", "FARFETCHD", "DODUO",
-    "DODRIO", "SEEL", "DEGONG", "GRIMER", "MUK", "SHELLDER",
+    "DODRIO", "SEEL", "DEWGONG", "GRIMER", "MUK", "SHELLDER",
     "CLOYSTER", "GASTLY", "HAUNTER", "GENGAR", "ONIX", "DROWZEE",
     "HYPNO", "KRABBY", "KINGLER", "VOLTORB", "ELECTRODE", "EXEGGCUTE",
     "EXEGGUTOR", "CUBONE", "MAROWAK", "HITMONLEE", "HITMONCHAN", "LICKITUNG",
@@ -39,128 +118,154 @@ return function(mod)
     "STARMIE", "MR_MIME", "SCYTHER", "JYNX", "ELECTABUZZ", "MAGMAR",
     "PINSIR", "TAUROS", "MAGIKARP", "GYARADOS", "LAPRAS", "DITTO",
     "EEVEE", "VAPOREON", "JOLTEON", "FLAREON", "PORYGON", "OMANYTE",
-    "OMASTAR", "KABUTO", "KABUTOPS", "AERODACTYL", "SNORLAX", "DRATINI",
-    "DRAGONAIR", "DRAGONITE"
+    "OMASTAR", "KABUTO", "KABUTOPS", "AERODACTYL", "SNORLAX", "ARTICUNO",
+    "ZAPDOS", "MOLTRES", "DRATINI", "DRAGONAIR", "DRAGONITE", "MEWTWO", "MEW"
   }
 
-  for _, species in ipairs(allGen1Species) do
-    local spriteId = "SPRITE_WILD_" .. species
-    local spritePath = mod.path .. "/assets/sprites/follower_" .. species .. ".png"
-    pcall(function()
-      mod.content.sprites:register(spriteId, {
-        image = spritePath,
+  local function spriteIdFor(species)
+    return "SPRITE_WILD_" .. species
+  end
+
+  local function spritePathFor(species)
+    return mod.path .. "/assets/sprites/follower_" .. species .. ".png"
+  end
+
+  for _, species in ipairs(ALL_GEN1_SPECIES) do
+    local ok, err = pcall(function()
+      mod.content.sprites:register(spriteIdFor(species), {
+        image = spritePathFor(species),
         frames = 6,
         walker = true,
         trueColor = true,
       })
     end)
+    if not ok and mod.log then
+      mod.log:warn("Could not register sprite for %s: %s", species, tostring(err))
+    end
   end
 
-  -- Time of Day Resolver: Direct query to DramaticShapeVoxelMod's active rendering clock & sky phase
+  ---------------------------------------------------------------------------
+  -- Time‑of‑day detection (supports DramaticShapeVoxelMod and os.date fallback)
+  ---------------------------------------------------------------------------
+
   local currentPeriod = "DAY"
 
   local function getActiveTimePeriod()
-    local t = nil
+    local timeValue
     if _G.DRAMATIC_SHAPE and _G.DRAMATIC_SHAPE.DayNight and _G.DRAMATIC_SHAPE.DayNight.time then
-      t = _G.DRAMATIC_SHAPE.DayNight.time()
+      timeValue = _G.DRAMATIC_SHAPE.DayNight.time()
     else
-      local h = _G.YELLOW_CRYSTAL_TIME_OVERRIDE or (os.date("*t") and os.date("*t").hour) or 12
-      t = ((h - 6) * (1200 / 24)) % 1200
+      local date = os.date("*t")
+      local hour = _G.YELLOW_CRYSTAL_TIME_OVERRIDE or (date and date.hour) or 12
+      timeValue = ((hour - 6) * (1200 / 24)) % 1200
     end
-
-    t = (t or 300) % 1200
-    if t >= 0 and t < 200 then
+    timeValue = (timeValue or 300) % 1200
+    if timeValue < 200 then
       return "MORN"
-    elseif t >= 200 and t < 550 then
+    elseif timeValue < 550 then
       return "DAY"
     else
       return "NITE"
     end
   end
 
-  -- Active Roaming Wild Pokemon Tracker & Spawn Cooldown
+  ---------------------------------------------------------------------------
+  -- Active wild NPC management
+  ---------------------------------------------------------------------------
+
   local activeWildNpcs = {}
   local lastSpawnTime = 0
 
+  local function removeFromArray(array, target)
+    if not array then return end
+    for i = #array, 1, -1 do
+      if array[i] == target then
+        table.remove(array, i)
+        return
+      end
+    end
+  end
+
   local function removeWildNpc(ow, wildNpc)
-    if not ow or not ow.npcs or not wildNpc then return end
-    for i, npc in ipairs(ow.npcs) do
-      if npc == wildNpc then
-        table.remove(ow.npcs, i)
-        break
-      end
-    end
-    for j, e in ipairs(ow.entities or {}) do
-      if e == wildNpc then
-        table.remove(ow.entities, j)
-        break
-      end
-    end
+    if not ow or not wildNpc then return end
+    removeFromArray(ow.npcs, wildNpc)
+    removeFromArray(ow.entities, wildNpc)
     activeWildNpcs[wildNpc] = nil
   end
 
   local function clearAllWildNpcs(ow)
     if not ow then return end
-    for wildNpc, _ in pairs(activeWildNpcs) do
+    local pending = {}
+    for wildNpc in pairs(activeWildNpcs) do
+      pending[#pending + 1] = wildNpc
+    end
+    for _, wildNpc in ipairs(pending) do
       removeWildNpc(ow, wildNpc)
     end
     activeWildNpcs = {}
   end
 
-  -- Spawn a single overworld wild Pokemon on a random valid tile
+  ---------------------------------------------------------------------------
+  -- Spawning logic
+  ---------------------------------------------------------------------------
+
+  local function ensureSpriteDefinition(game, species)
+    if not game or not game.data or not game.data.sprites then return end
+    local id = spriteIdFor(species)
+    if game.data.sprites[id] then return end
+    game.data.sprites[id] = {
+      id = id,
+      image = spritePathFor(species),
+      frames = 6,
+      walker = true,
+      trueColor = true,
+    }
+  end
+
+  local function findSpawnCell(ow, map)
+    local player = ow.player
+    local px = player and player.cellX or 5
+    local py = player and player.cellY or 5
+
+    local width = map.widthCells or (map.width and map.width * 2) or 20
+    local height = map.heightCells or (map.height and map.height * 2) or 20
+
+    for _ = 1, 100 do
+      local x = math.random(0, math.max(0, width - 1))
+      local y = math.random(0, math.max(0, height - 1))
+      local dist = math.abs(x - px) + math.abs(y - py)
+      if dist >= 3 and dist <= 12 and map:inBounds(x, y) and (map:isWalkableCell(x, y) or map:isGrassCell(x, y)) then
+        if not Collision.occupied(ow.entities, x, y, nil) then
+          return x, y
+        end
+      end
+    end
+    return nil, nil
+  end
+
   local function spawnWildPokemon(game, ow)
-    if not ow or not ow.map then return end
+    if not game or not ow or not ow.map then return end
     local map = ow.map
     local mapId = map.id
 
     if not Database.isWildMap(mapId) then return end
 
     local period = getActiveTimePeriod()
-    local pool = Database.getPoolForMap(mapId, period)
-    if not pool or #pool == 0 then return end
+    local encounter = chooseEncounter(game, mapId, period)
+    if not encounter then return end
 
-    local species = pool[math.random(1, #pool)]
-    if Database.EXCLUDED_LEGENDARIES[species] then return end
-
-    local player = ow.player
-    local px, py = player and player.cellX or 5, player and player.cellY or 5
-
-    local widthCells = map.widthCells or (map.width and map.width * 2) or 20
-    local heightCells = map.heightCells or (map.height and map.height * 2) or 20
-
-    local spawnX, spawnY = nil, nil
-    for attempt = 1, 100 do
-      local rx = math.random(0, math.max(0, widthCells - 1))
-      local ry = math.random(0, math.max(0, heightCells - 1))
-      local dist = math.abs(rx - px) + math.abs(ry - py)
-      if dist >= 3 and dist <= 12 and map:inBounds(rx, ry) and (map:isWalkableCell(rx, ry) or map:isGrassCell(rx, ry)) then
-        if not Collision.occupied(ow.entities, rx, ry, nil) then
-          spawnX, spawnY = rx, ry
-          break
-        end
-      end
-    end
-
+    local spawnX, spawnY = findSpawnCell(ow, map)
     if not spawnX or not spawnY then return end
 
-    local spriteId = "SPRITE_WILD_" .. species
-    local spritePath = mod.path .. "/assets/sprites/follower_" .. species .. ".png"
+    local species = encounter.species
+    local level = encounter.level
 
-    if game and game.data and game.data.sprites and not game.data.sprites[spriteId] then
-      game.data.sprites[spriteId] = {
-        id = spriteId,
-        image = spritePath,
-        frames = 6,
-        walker = true,
-        trueColor = true,
-      }
-    end
+    ensureSpriteDefinition(game, species)
 
-    local npcIndex = 200 + math.random(1, 50)
     local wildNpc = NPC.new(game.data, mapId, {
-      index = npcIndex,
+      index = 200 + math.random(1, 50),
       name = "WILD_" .. species,
-      sprite = spriteId,
+      sprite = spriteIdFor(species),
       movement = "WALK",
       range = "ANY",
       x = spawnX,
@@ -170,7 +275,7 @@ return function(mod)
     wildNpc.isOverworldWildPokemon = true
     wildNpc.mapId = mapId
     wildNpc.wildSpecies = species
-    wildNpc.wildLevel = math.random(3, 15)
+    wildNpc.wildLevel = level
     wildNpc.passable = true
     wildNpc.lifespan = 30 + math.random(0, 15)
 
@@ -179,7 +284,10 @@ return function(mod)
     activeWildNpcs[wildNpc] = true
   end
 
-  -- Maintain target overworld wild Pokemon count on current map with gradual spawn rate
+  ---------------------------------------------------------------------------
+  -- Periodic spawn update
+  ---------------------------------------------------------------------------
+
   local function updateWildSpawns(game, ow)
     if not ow or not ow.map then return end
     local mapId = ow.map.id
@@ -189,70 +297,105 @@ return function(mod)
       return
     end
 
-    -- Check if sky time period changed (e.g. from DAY to NITE during CYCLE or manual toggle)
     local period = getActiveTimePeriod()
     if period ~= currentPeriod then
       currentPeriod = period
       clearAllWildNpcs(ow)
     end
 
-    local targetCount = Database.getTargetCount(mapId)
+    local targetCount = Database.getTargetCount(mapId) or 3
+    local activeCount = 0
+    local staleNpcs = {}
 
-    local count = 0
-    for wildNpc, _ in pairs(activeWildNpcs) do
+    for wildNpc in pairs(activeWildNpcs) do
       if wildNpc.mapId == mapId then
-        count = count + 1
+        activeCount = activeCount + 1
       else
-        removeWildNpc(ow, wildNpc)
+        staleNpcs[#staleNpcs + 1] = wildNpc
       end
     end
 
+    for _, wildNpc in ipairs(staleNpcs) do
+      removeWildNpc(ow, wildNpc)
+    end
+
     local now = love.timer and love.timer.getTime() or os.time()
-    if count < targetCount and (now - lastSpawnTime >= 2.0) then
+    if activeCount < targetCount and (now - lastSpawnTime) >= 2.0 then
       lastSpawnTime = now
       spawnWildPokemon(game, ow)
     end
   end
 
-  -- Hook PikachuFollower.update & PikachuFollower.onMapEntered
-  local origFollowerUpdate = PikachuFollower.update
-  PikachuFollower.update = function(game, ow, ...)
-    local result = origFollowerUpdate and origFollowerUpdate(game, ow, ...)
-    pcall(updateWildSpawns, game, ow)
-    return result
+  local function safeUpdateWildSpawns(game, ow)
+    local ok, err = pcall(updateWildSpawns, game, ow)
+    if not ok and mod.log then
+      mod.log:error("Overworld spawn update failed: %s", tostring(err))
+    end
   end
 
-  local origFollowerMapEntered = PikachuFollower.onMapEntered
-  PikachuFollower.onMapEntered = function(game, ow, ...)
-    local result = origFollowerMapEntered and origFollowerMapEntered(game, ow, ...)
-    clearAllWildNpcs(ow)
-    pcall(updateWildSpawns, game, ow)
-    return result
+  ---------------------------------------------------------------------------
+  -- Engine hooks (with guards against repeated wrapping)
+  ---------------------------------------------------------------------------
+
+  if not PikachuFollower.__overworldEncountersWrapped then
+    PikachuFollower.__overworldEncountersWrapped = true
+
+    local origUpdate = PikachuFollower.update
+    PikachuFollower.update = function(game, ow, ...)
+      local result = origUpdate and origUpdate(game, ow, ...)
+      safeUpdateWildSpawns(game, ow)
+      return result
+    end
+
+    local origMapEntered = PikachuFollower.onMapEntered
+    PikachuFollower.onMapEntered = function(game, ow, ...)
+      local result = origMapEntered and origMapEntered(game, ow, ...)
+      clearAllWildNpcs(ow)
+      safeUpdateWildSpawns(game, ow)
+      return result
+    end
   end
 
-  -- Hook OverworldState.update for lifespan countdown & encounter collision
-  local origOverworldUpdate = OverworldState.update
-  OverworldState.update = function(self, dt)
-    if origOverworldUpdate then origOverworldUpdate(self, dt) end
+  if not OverworldController.__overworldEncountersWrapped then
+    OverworldController.__overworldEncountersWrapped = true
 
-    local player = self.player
-    if not player or not Game then return end
+    local origOverworldUpdate = OverworldController.update
+    OverworldController.update = function(self, dt)
+      if origOverworldUpdate then
+        origOverworldUpdate(self, dt)
+      end
 
-    pcall(updateWildSpawns, Game, self)
+      local player = self.player
+      if not player then return end
 
-    local dtSec = dt or 0.016
-    for wildNpc, _ in pairs(activeWildNpcs) do
-      wildNpc.lifespan = (wildNpc.lifespan or 30) - dtSec
+      safeUpdateWildSpawns(Game, self)
 
-      local dist = math.abs(wildNpc.cellX - player.cellX) + math.abs(wildNpc.cellY - player.cellY)
+      local elapsed = dt or 0.016
+      local pendingRemoval = {}
+      local collidedNpc
 
-      if wildNpc.lifespan <= 0 or dist > 18 then
+      for wildNpc in pairs(activeWildNpcs) do
+        wildNpc.lifespan = (wildNpc.lifespan or 30) - elapsed
+
+        local dist = math.abs(wildNpc.cellX - player.cellX) +
+                     math.abs(wildNpc.cellY - player.cellY)
+
+        if wildNpc.lifespan <= 0 or dist > 18 then
+          pendingRemoval[#pendingRemoval + 1] = wildNpc
+        elseif wildNpc.cellX == player.cellX and wildNpc.cellY == player.cellY then
+          collidedNpc = wildNpc
+          break
+        end
+      end
+
+      for _, wildNpc in ipairs(pendingRemoval) do
         removeWildNpc(self, wildNpc)
-      elseif wildNpc.cellX == player.cellX and wildNpc.cellY == player.cellY then
-        local species = wildNpc.wildSpecies or "PIDGEY"
-        local level = wildNpc.wildLevel or 5
+      end
 
-        removeWildNpc(self, wildNpc)
+      if collidedNpc then
+        local species = collidedNpc.wildSpecies or "PIDGEY"
+        local level = collidedNpc.wildLevel or 5
+        removeWildNpc(self, collidedNpc)
 
         if BattleState and BattleState.newWild then
           local battle = BattleState.newWild(Game, species, level)
@@ -260,15 +403,22 @@ return function(mod)
             Game.stack:push(battle)
           end
         end
-        break
       end
     end
   end
 
-  -- Suppress vanilla hidden random grass encounters when overworld wild Pokemon mod is active
-  mod.hooks:wrap("encounter.roll", function(nextFn, encDef, ctx)
+  -- Suppress vanilla random grass encounters while this mod is active
+  mod.hooks:wrap("encounter.roll", function()
     return nil
   end)
 
-  print("[OverworldEncounters] Mod initialized successfully.")
+  ---------------------------------------------------------------------------
+  -- Final message
+  ---------------------------------------------------------------------------
+
+  if mod.log then
+    mod.log:info("Overworld Encounters – merged version loaded successfully.")
+  else
+    print("[OverworldEncounters] Mod initialized successfully.")
+  end
 end
