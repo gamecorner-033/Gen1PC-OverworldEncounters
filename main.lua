@@ -532,11 +532,15 @@ return function(mod)
 
         removeWildNpc(self, collidedNpc)
 
-        if BattleState and BattleState.newWild then
-          local battle = BattleState.newWild(Game, species, level)
+      if BattleState and BattleState.newWild then
+        local battle = BattleState.newWild(Game, species, level)
 
-          if battle then
-            Game.stack:push(battle)
+      if battle then
+        battle.onFinish = function(result)
+        self:afterBattle(result, battle)
+      end
+
+        self:pushBattle(battle)
           end
         end
       end
