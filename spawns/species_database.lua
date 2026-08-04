@@ -81,6 +81,9 @@ function Database.isWildMap(mapId)
   if not mapId or Database.TOWNS[mapId] then
     return false
   end
+  if mapId:find("_GATE", 1, true) or mapId:find("_HOUSE", 1, true) then
+    return false
+  end
   return Database.BIOMES.SMALL_ROUTES[mapId] or Database.BIOMES.LARGE_ROUTES[mapId] or Database.BIOMES.CAVES[mapId] or Database.BIOMES.WATER[mapId] or mapId:find("ROUTE") or mapId:find("FOREST") or mapId:find("CAVE") or mapId:find("SAFARI")
 end
 
