@@ -1,7 +1,7 @@
 {
   "id": "overworld_encounters",
   "name": "Overworld Wild Encounters Mod",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "entry": "main.lua",
   "author": "Gamecorner33 (with AI Assistant Antigravity)",
   "description": "Replaces hidden random encounters with real-time roaming overworld Pokémon sprites across Kanto. Integrated with 3D Voxel mode, follower mods, time-of-day species rotation, and Gen 2 extensibility.",
